@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $modId = 'local@taskbar-app-memory-win10'
-$modVersion = '0.1.0'
+$modVersion = '0.1.1'
 $dllName = "${modId}_${modVersion}.dll"
 $compilerRoot = 'C:\Program Files\Windhawk\Compiler'
 $clang = Join-Path $compilerRoot 'bin\clang++.exe'

@@ -129,6 +129,42 @@ void TestTsvRoundTripWithSpecialChars() {
     ASSERT_EQUALS(parsed[1].title, orig[1].title);
 }
 
+void TestMultiWindowDynamicBrowserTitles() {
+    const std::wstring edge = L"msedge.userdata.profile1";
+    std::vector<tam::OrderEntry> order = {
+        {100, 1, false, edge, L"Inbox (3) - user@gmail.com - Gmail - Personal 2 - Microsoft Edge"},
+        {100, 2, false, L"electron.app.obsidian", L"o1 - Obsidian 1.15.1"},
+        {100, 3, false, edge, L"(2) WhatsApp - Personal 2 - Microsoft Edge"},
+        {100, 4, false, edge, L"Google Gemini - Personal 2 - Microsoft Edge"},
+    };
+    // Suppose Obsidian and Gemini are already open; Gmail and WhatsApp reopen with changed titles
+    std::vector<tam::VisibleButton> vis = {
+        {20, false, L"electron.app.obsidian", L"Daily Note - o1 - Obsidian 1.15.1"},
+        {40, false, edge, L"Google Gemini - Personal 2 - Microsoft Edge"},
+    };
+    tam::VisibleButton gmailChanged{
+        10, false, edge, L"Re: Project Update - user@gmail.com - Gmail - Personal 2 - Microsoft Edge"};
+    ASSERT_EQUALS(tam::ComputeInsertIndex(order, vis, gmailChanged, 101), 0);
+
+    tam::VisibleButton whatsappChanged{
+        30, false, edge, L"(15) WhatsApp - Personal 2 - Microsoft Edge"};
+    ASSERT_EQUALS(tam::ComputeInsertIndex(order, vis, whatsappChanged, 101), 1);
+}
+
+void TestSingleWindowVolatileTitles() {
+    std::vector<tam::OrderEntry> order = {
+        {100, 1, true, L"explorer", L""},
+        {100, 2, false, L"sublime_text.exe", L"untitled \u2022 - Sublime Text (UNREGISTERED)"},
+        {100, 3, false, L"microsoft.windowsterminal", L"PowerShell"},
+    };
+    std::vector<tam::VisibleButton> vis = {
+        {1, true, L"explorer", L""},
+        {30, false, L"microsoft.windowsterminal", L"Administrator: Windows PowerShell"},
+    };
+    tam::VisibleButton sublimeReopened{20, false, L"sublime_text.exe", L"main.cpp - Sublime Text"};
+    ASSERT_EQUALS(tam::ComputeInsertIndex(order, vis, sublimeReopened, 101), 1);
+}
+
 }  // namespace
 
 int main() {
@@ -138,9 +174,11 @@ int main() {
     TestTitleChangedFallbackToAppId();
     TestMergeVisiblePreservesClosedNeighbors();
     TestTsvRoundTripWithSpecialChars();
+    TestMultiWindowDynamicBrowserTitles();
+    TestSingleWindowVolatileTitles();
 
     if (g_failures == 0) {
-        std::cout << "ALL 6 UNIT TESTS PASSED\n";
+        std::cout << "ALL 8 UNIT TESTS PASSED\n";
         return 0;
     }
     std::cerr << g_failures << " ASSERTION(S) FAILED\n";
