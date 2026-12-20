@@ -13,3 +13,4 @@
 - `WHEN` editing `src/taskbar-app-memory-win10.wh.cpp` -> ALWAYS run unit tests (`tests/order_logic_test.cpp`) and verify in Windhawk.
 - `NEVER` intercept or block *7+ Taskbar Tweaker* mouse drag handling; observe `_MoveTaskBtnGroup` and `DPA_InsertPtr` passively and update `order.tsv` after moves complete.
 - `ALWAYS` preserve pinned items as landmarks (`CTaskBtnGroup::GetGroupType == 2`) and match multiple windows of the same `AppID` via `HWND` (same `bootId`) then `(AppID, title)` then `AppID`.
+- `NEVER` cache raw `ITaskItem*` pointers across calls in a persistent map (dangling pointers caused an `explorer.exe` `0xc0000409` crash in `v0.1.1`); rely on live `thread_local g_createTBGroup_taskItem` and `CTaskBtnGroup_GetTaskItem(btnGroup, 0)`, and keep `g_inHook` + `try/catch (...)` guards around hooks.

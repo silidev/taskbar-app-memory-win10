@@ -2,7 +2,7 @@
 // @id              taskbar-app-memory-win10
 // @name            Taskbar App Memory (Windows 10)
 // @description     Remembers taskbar positions of all apps and individual windows across close/reopen, explorer.exe restarts, and reboots
-// @version         0.1.1
+// @version         0.1.2
 // @author          silidev
 // @github          https://github.com/silidev
 // @homepage        https://github.com/silidev/taskbar-app-memory-win10
@@ -518,7 +518,6 @@ inline std::vector<OrderEntry> DeserializeOrderTsv(const std::wstring& content) 
 #ifndef TAM_UNIT_TEST
 
 #include <atomic>
-#include <map>
 #include <mutex>
 
 namespace {
@@ -560,10 +559,9 @@ void* CImmersiveTaskItem_vftable = nullptr;
 using CTaskBtnGroup_GetTaskItem_t = void*(WINAPI*)(void* pThis, int index);
 CTaskBtnGroup_GetTaskItem_t CTaskBtnGroup_GetTaskItem = nullptr;
 
-std::map<void*, void*> g_groupToTaskItem;
-
 thread_local void* g_createTBGroup_taskGroup = nullptr;
 thread_local void* g_createTBGroup_taskItem = nullptr;
+thread_local bool g_inHook = false;
 
 bool IsButtonGroup(void* p) {
     return p && *(void**)p == CTaskBtnGroup_ITaskBtnGroup_vftable;
@@ -669,12 +667,6 @@ tam::VisibleButton DescribeGroup(void* btnGroup,
     if (!taskItem && btnGroup && CTaskBtnGroup_GetTaskItem) {
         taskItem = CTaskBtnGroup_GetTaskItem(btnGroup, 0);
     }
-    if (!taskItem && taskGroup) {
-        auto it = g_groupToTaskItem.find(taskGroup);
-        if (it != g_groupToTaskItem.end()) {
-            taskItem = it->second;
-        }
-    }
 
     if (taskItem) {
         HWND hWnd = nullptr;
@@ -689,6 +681,7 @@ tam::VisibleButton DescribeGroup(void* btnGroup,
             btn.hwnd = reinterpret_cast<uint64_t>(hWnd);
             WCHAR titleBuf[512]{};
             if (GetWindowTextW(hWnd, titleBuf, ARRAYSIZE(titleBuf)) > 0) {
+                titleBuf[ARRAYSIZE(titleBuf) - 1] = L'\0';
                 btn.title = titleBuf;
             }
         }
@@ -698,6 +691,7 @@ tam::VisibleButton DescribeGroup(void* btnGroup,
         WCHAR titleBuf[512]{};
         if (SUCCEEDED(CTaskGroup_GetTitleText(taskGroup, taskItem, titleBuf,
                                               ARRAYSIZE(titleBuf)))) {
+            titleBuf[ARRAYSIZE(titleBuf) - 1] = L'\0';
             btn.title = titleBuf;
         }
     }
@@ -726,20 +720,24 @@ std::vector<tam::VisibleButton> ReadVisibleButtons(HDPA hdpa) {
 }
 
 void SnapshotAndPersist(HDPA hdpa) {
-    if (!hdpa) {
+    if (!hdpa || !g_initialized) {
         return;
     }
-    auto visible = ReadVisibleButtons(hdpa);
-    if (visible.empty()) {
-        return;
+    try {
+        auto visible = ReadVisibleButtons(hdpa);
+        if (visible.empty()) {
+            return;
+        }
+        std::wstring serialized;
+        {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            g_order = tam::MergeVisibleIntoOrder(g_order, visible, g_bootId);
+            serialized = tam::SerializeOrderTsv(g_order);
+        }
+        WriteStorageFileAtomic(g_storageFile, serialized);
+    } catch (...) {
+        Wh_Log(L"SnapshotAndPersist caught exception");
     }
-    std::wstring serialized;
-    {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
-        g_order = tam::MergeVisibleIntoOrder(g_order, visible, g_bootId);
-        serialized = tam::SerializeOrderTsv(g_order);
-    }
-    WriteStorageFileAtomic(g_storageFile, serialized);
 }
 
 using CTaskListWnd__CreateTBGroup_t =
@@ -748,11 +746,14 @@ CTaskListWnd__CreateTBGroup_t CTaskListWnd__CreateTBGroup_Original = nullptr;
 void* WINAPI CTaskListWnd__CreateTBGroup_Hook(void* pThis,
                                               void* taskGroup,
                                               int index) {
+    void* prevTaskGroup = g_createTBGroup_taskGroup;
     g_createTBGroup_taskGroup = taskGroup;
     void* ret = CTaskListWnd__CreateTBGroup_Original(pThis, taskGroup, index);
-    g_createTBGroup_taskGroup = nullptr;
-    if (g_primaryTaskListHdpa) {
+    g_createTBGroup_taskGroup = prevTaskGroup;
+    if (!g_inHook && g_primaryTaskListHdpa) {
+        g_inHook = true;
         SnapshotAndPersist(g_primaryTaskListHdpa);
+        g_inHook = false;
     }
     return ret;
 }
@@ -766,8 +767,10 @@ HRESULT WINAPI CTaskListWnd__MoveTaskBtnGroup_Hook(void* pThis,
                                                    int indexTo) {
     HRESULT hr =
         CTaskListWnd__MoveTaskBtnGroup_Original(pThis, indexFrom, indexTo);
-    if (SUCCEEDED(hr) && g_primaryTaskListHdpa) {
+    if (SUCCEEDED(hr) && !g_inHook && g_primaryTaskListHdpa) {
+        g_inHook = true;
         SnapshotAndPersist(g_primaryTaskListHdpa);
+        g_inHook = false;
     }
     return hr;
 }
@@ -779,16 +782,15 @@ CTaskListWnd_TaskCreated_t CTaskListWnd_TaskCreated_Original = nullptr;
 HRESULT WINAPI CTaskListWnd_TaskCreated_Hook(void* pThis,
                                              void* taskGroup,
                                              void* taskItem) {
-    if (taskGroup && taskItem) {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
-        g_groupToTaskItem[taskGroup] = taskItem;
-    }
+    void* prevTaskItem = g_createTBGroup_taskItem;
     g_createTBGroup_taskItem = taskItem;
     HRESULT hr =
         CTaskListWnd_TaskCreated_Original(pThis, taskGroup, taskItem);
-    g_createTBGroup_taskItem = nullptr;
-    if (SUCCEEDED(hr) && g_primaryTaskListHdpa) {
+    g_createTBGroup_taskItem = prevTaskItem;
+    if (SUCCEEDED(hr) && !g_inHook && g_primaryTaskListHdpa) {
+        g_inHook = true;
         SnapshotAndPersist(g_primaryTaskListHdpa);
+        g_inHook = false;
     }
     return hr;
 }
@@ -796,24 +798,33 @@ HRESULT WINAPI CTaskListWnd_TaskCreated_Hook(void* pThis,
 using DPA_InsertPtr_t = decltype(&DPA_InsertPtr);
 DPA_InsertPtr_t DPA_InsertPtr_Original = nullptr;
 int WINAPI DPA_InsertPtr_Hook(HDPA hdpa, int i, void* p) {
-    if (g_createTBGroup_taskGroup && IsButtonGroupOf(p, g_createTBGroup_taskGroup)) {
+    if (g_initialized && !g_inHook && g_createTBGroup_taskGroup &&
+        IsButtonGroupOf(p, g_createTBGroup_taskGroup)) {
         if (!g_primaryTaskListHdpa) {
             g_primaryTaskListHdpa = hdpa;
         }
         if (hdpa == g_primaryTaskListHdpa && i == INT_MAX) {
-            bool isPinned = CTaskBtnGroup_GetGroupType &&
-                            (CTaskBtnGroup_GetGroupType(p) == 2);
-            tam::VisibleButton newBtn = DescribeGroup(
-                p, g_createTBGroup_taskGroup, g_createTBGroup_taskItem, isPinned);
-            auto visible = ReadVisibleButtons(hdpa);
-            std::lock_guard<std::mutex> lock(g_stateMutex);
-            int targetIdx = tam::ComputeInsertIndex(g_order, visible, newBtn,
-                                                    g_bootId);
-            if (targetIdx != INT_MAX) {
-                Wh_Log(L"Inserting %s (%s) at slot %d", newBtn.appId.c_str(),
-                       newBtn.title.c_str(), targetIdx);
-                i = targetIdx;
+            g_inHook = true;
+            try {
+                bool isPinned = CTaskBtnGroup_GetGroupType &&
+                                (CTaskBtnGroup_GetGroupType(p) == 2);
+                tam::VisibleButton newBtn =
+                    DescribeGroup(p, g_createTBGroup_taskGroup,
+                                  g_createTBGroup_taskItem, isPinned);
+                auto visible = ReadVisibleButtons(hdpa);
+                std::lock_guard<std::mutex> lock(g_stateMutex);
+                int targetIdx = tam::ComputeInsertIndex(g_order, visible,
+                                                        newBtn, g_bootId);
+                if (targetIdx != INT_MAX) {
+                    Wh_Log(L"Inserting %s (%s) at slot %d",
+                           newBtn.appId.c_str(), newBtn.title.c_str(),
+                           targetIdx);
+                    i = targetIdx;
+                }
+            } catch (...) {
+                Wh_Log(L"DPA_InsertPtr_Hook caught exception");
             }
+            g_inHook = false;
         }
     }
     return DPA_InsertPtr_Original(hdpa, i, p);
@@ -932,6 +943,8 @@ void Wh_ModUninit() {
     if (g_primaryTaskListHdpa) {
         SnapshotAndPersist(g_primaryTaskListHdpa);
     }
+    g_initialized = false;
+    g_primaryTaskListHdpa = nullptr;
 }
 
 #endif  // TAM_UNIT_TEST
