@@ -24,3 +24,6 @@ Windows 10 resets the order of unpinned taskbar buttons whenever `explorer.exe` 
 ## License
 
 MIT
+
+## More Tools
+- Browse all my open-source Windows & Antigravity tools at [silidev.github.io](https://silidev.github.io/).
