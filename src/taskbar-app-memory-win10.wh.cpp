@@ -2,7 +2,7 @@
 // @id              taskbar-app-memory-win10
 // @name            Taskbar App Memory (Windows 10)
 // @description     Remembers taskbar positions of all apps and individual windows across close/reopen, explorer.exe restarts, and reboots
-// @version         0.1.2
+// @version         0.1.3
 // @author          silidev
 // @github          https://github.com/silidev
 // @homepage        https://github.com/silidev/taskbar-app-memory-win10
@@ -317,16 +317,22 @@ inline int FindBestOrderMatch(const std::vector<OrderEntry>& order,
     }
 
     if (!normAppId.empty()) {
+        size_t sameAppSamePinCount = 0;
+        int singleMatchIdx = -1;
         for (size_t i = 0; i < order.size(); ++i) {
-            if (!used[i] && order[i].isPinned == btn.isPinned &&
+            if (order[i].isPinned == btn.isPinned &&
                 ToLower(order[i].appId) == normAppId) {
-                return static_cast<int>(i);
+                ++sameAppSamePinCount;
+                singleMatchIdx = static_cast<int>(i);
             }
         }
-        for (size_t i = 0; i < order.size(); ++i) {
-            if (!used[i] && ToLower(order[i].appId) == normAppId) {
-                return static_cast<int>(i);
-            }
+        // Only fall back to AppID-only matching for single-window apps;
+        // brand-new windows of multi-window apps (e.g. Edge, Explorer) must
+        // stay unmatched (INT_MAX) so they open on the far right instead of
+        // hijacking a closed window's or pinned item's slot.
+        if (sameAppSamePinCount == 1 && singleMatchIdx >= 0 &&
+            !used[singleMatchIdx]) {
+            return singleMatchIdx;
         }
     }
 
@@ -803,23 +809,25 @@ int WINAPI DPA_InsertPtr_Hook(HDPA hdpa, int i, void* p) {
         if (!g_primaryTaskListHdpa) {
             g_primaryTaskListHdpa = hdpa;
         }
-        if (hdpa == g_primaryTaskListHdpa && i == INT_MAX) {
+        if (hdpa == g_primaryTaskListHdpa) {
             g_inHook = true;
             try {
                 bool isPinned = CTaskBtnGroup_GetGroupType &&
                                 (CTaskBtnGroup_GetGroupType(p) == 2);
-                tam::VisibleButton newBtn =
-                    DescribeGroup(p, g_createTBGroup_taskGroup,
-                                  g_createTBGroup_taskItem, isPinned);
-                auto visible = ReadVisibleButtons(hdpa);
-                std::lock_guard<std::mutex> lock(g_stateMutex);
-                int targetIdx = tam::ComputeInsertIndex(g_order, visible,
-                                                        newBtn, g_bootId);
-                if (targetIdx != INT_MAX) {
-                    Wh_Log(L"Inserting %s (%s) at slot %d",
-                           newBtn.appId.c_str(), newBtn.title.c_str(),
-                           targetIdx);
-                    i = targetIdx;
+                if (!isPinned || i == INT_MAX) {
+                    tam::VisibleButton newBtn =
+                        DescribeGroup(p, g_createTBGroup_taskGroup,
+                                      g_createTBGroup_taskItem, isPinned);
+                    auto visible = ReadVisibleButtons(hdpa);
+                    std::lock_guard<std::mutex> lock(g_stateMutex);
+                    int targetIdx = tam::ComputeInsertIndex(g_order, visible,
+                                                            newBtn, g_bootId);
+                    if (targetIdx != i) {
+                        Wh_Log(L"Inserting %s (%s) origI=%d -> slot %d",
+                               newBtn.appId.c_str(), newBtn.title.c_str(), i,
+                               targetIdx);
+                        i = targetIdx;
+                    }
                 }
             } catch (...) {
                 Wh_Log(L"DPA_InsertPtr_Hook caught exception");
